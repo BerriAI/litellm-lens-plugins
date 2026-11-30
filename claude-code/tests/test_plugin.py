@@ -83,6 +83,32 @@ class Transcript(unittest.TestCase):
         self.assertEqual(attributes(spans[3])["gen_ai.tool.call.result"], "a.txt")
         self.assertIn("One file.", attributes(spans[0])["gen_ai.output.messages"])
 
+    def synthetic_turn(self, content, **fields):
+        record = line("assistant", 7, uuid="a7", message={
+            "id": "synthetic-1", "model": "<synthetic>", "content": content, "stop_reason": "stop_sequence"},
+            **fields)
+        self.path.write_text("\n".join(SESSION[:7] + [record]) + "\n")
+        turn = turns(read_lines(str(self.path)))[0]
+        return turn, turn_spans("s1", turn)
+
+    def test_a_synthetic_record_that_is_not_an_api_error_leaves_the_turn_ok(self):
+        for content, fields in (([], {}), ([{"type": "text", "text": "No response requested."}], {}),
+                                ([{"type": "text", "text": "No response requested."}], {"isApiErrorMessage": False})):
+            turn, spans = self.synthetic_turn(content, **fields)
+            self.assertIsNone(turn.error)
+            self.assertTrue(turn.settled)
+            self.assertEqual([call.message_id for call in turn.calls], ["msg_1", "msg_2"])
+            self.assertEqual([span["status"] for span in spans], [{"code": 1}] * 4)
+            self.assertIn("One file.", attributes(spans[0])["gen_ai.output.messages"])
+
+    def test_a_synthetic_api_error_record_fails_the_turn_with_its_text(self):
+        turn, spans = self.synthetic_turn([{"type": "text", "text": "API Error: Connection error."}],
+                                          isApiErrorMessage=True)
+        self.assertEqual(spans[0]["status"], {"code": 2, "message": "API Error: Connection error."})
+        self.assertEqual([call.message_id for call in turn.calls], ["msg_1", "msg_2"])
+        _, spans = self.synthetic_turn([], isApiErrorMessage=True)
+        self.assertEqual(spans[0]["status"], {"code": 2, "message": "The request failed."})
+
     def test_a_partial_last_line_is_ignored(self):
         self.path.write_text("\n".join(SESSION[:3]) + "\n" + SESSION[3][:40])
         self.assertEqual(turns(read_lines(str(self.path)))[0].tools, [])
