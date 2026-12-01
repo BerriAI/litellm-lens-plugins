@@ -153,7 +153,7 @@ function otherSpan(turn, call) {
 }
 
 export function payload(turn, { version, opencode, limit }) {
-  const reply = turn.steps.flatMap((step) => step.text).at(-1)
+  const reply = turn.steps.findLast((step) => step.text.some(Boolean))?.text.filter(Boolean)
   const root = span(
     turn,
     {
@@ -170,8 +170,8 @@ export function payload(turn, { version, opencode, limit }) {
       "gen_ai.input.messages": turn.prompts.length
         ? messages([{ role: "user", content: turn.prompts.map((text) => ({ type: "text", text })) }], limit)
         : undefined,
-      "gen_ai.output.messages": reply
-        ? messages([{ role: "assistant", content: [{ type: "text", text: reply }] }], limit)
+      "gen_ai.output.messages": reply?.length
+        ? messages([{ role: "assistant", content: reply.map((text) => ({ type: "text", text })) }], limit)
         : undefined,
     },
   )

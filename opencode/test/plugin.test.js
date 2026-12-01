@@ -110,6 +110,34 @@ test("prompts, replies, system prompt and tool content are recorded", async () =
   assert.equal(tool.values["gen_ai.tool.call.result"], "secret")
 })
 
+test("the turn summary keeps all text blocks from the last step with text", async () => {
+  const [root] = await spans((recorder) => {
+    recorder.event(event("session.step.started", { assistantMessageID: "a1", model }))
+    recorder.event(event("session.text.ended", { assistantMessageID: "a1", text: "I'll check." }))
+    recorder.event(event("session.step.ended", { assistantMessageID: "a1" }))
+
+    recorder.event(event("session.step.started", { assistantMessageID: "a2", model }))
+    recorder.event(event("session.text.ended", { assistantMessageID: "a2", text: "Here is the answer." }))
+    recorder.event(event("session.text.ended", { assistantMessageID: "a2", text: "" }))
+    recorder.event(event("session.text.ended", { assistantMessageID: "a2", text: "Here are the details." }))
+    recorder.event(event("session.step.ended", { assistantMessageID: "a2" }))
+
+    recorder.event(event("session.step.started", { assistantMessageID: "a3", model }))
+    recorder.event(event("session.text.ended", { assistantMessageID: "a3", text: "" }))
+    recorder.event(event("session.step.ended", { assistantMessageID: "a3" }))
+    recorder.event(event("session.execution.succeeded"))
+  })
+  assert.deepEqual(JSON.parse(root.values["gen_ai.output.messages"]), [
+    {
+      role: "assistant",
+      parts: [
+        { type: "text", content: "Here is the answer." },
+        { type: "text", content: "Here are the details." },
+      ],
+    },
+  ])
+})
+
 test("a failed response is not billed to the step that follows it", async () => {
   const [, step] = await spans((recorder) => {
     recorder.event(event("session.execution.started"))
