@@ -174,12 +174,14 @@ class Delivery(unittest.TestCase):
         self.path = Path(self.directory.name) / "session.jsonl"
         self.received = received = []
         self.status = status = [200]
+        self.headers = headers = []
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 if status[0] == 200:
                     received.append((self.path, self.headers["Authorization"], body))
+                    headers.append(self.headers)
                 self.send_response(status[0])
                 self.end_headers()
 
@@ -195,7 +197,7 @@ class Delivery(unittest.TestCase):
         self.directory.cleanup()
 
     def export(self, event="Stop", **extra):
-        env = {**{key: value for key, value in os.environ.items() if not key.startswith("CLAUDE_CODE_")}, **extra, "PYTHONPATH": str(ROOT), "CLAUDE_PLUGIN_DATA": self.directory.name + "/state",
+        env = {**{key: value for key, value in os.environ.items() if not key.startswith("CLAUDE_CODE_")}, "CLAUDE_PLUGIN_DATA": self.directory.name + "/state", **extra, "PYTHONPATH": str(ROOT),
                "CLAUDE_PLUGIN_OPTION_LENS_URL": f"http://127.0.0.1:{self.server.server_port}",
                "CLAUDE_PLUGIN_OPTION_LENS_KEY": "sk-test"}
         payload = {"session_id": "s1", "transcript_path": str(self.path), "hook_event_name": event}
@@ -213,6 +215,34 @@ class Delivery(unittest.TestCase):
         self.assertEqual(len(self.received), 1)
         self.assertEqual(self.received[0][:2], ("/v1/traces", "Bearer sk-test"))
         self.assertEqual(len(self.names()), 4)
+
+    def test_extra_headers_are_sent_and_cannot_replace_the_key(self):
+        self.path.write_text("\n".join(SESSION[:7]) + "\n")
+        self.export(CLAUDE_PLUGIN_OPTION_LENS_HEADERS="x-gateway-access=open%2Csesame, X-Team = platform,Authorization=Bearer other,bad name=1,novalue")
+        sent = self.headers[0]
+        self.assertEqual(sent["x-gateway-access"], "open,sesame")
+        self.assertEqual(sent["X-Team"], "platform")
+        self.assertEqual(sent["Authorization"], "Bearer sk-test")
+        self.assertNotIn("novalue", sent)
+
+    def test_extra_headers_fall_back_to_the_environment_variable(self):
+        self.path.write_text("\n".join(SESSION[:7]) + "\n")
+        self.export(LENS_HEADERS="x-gateway-access=from-env")
+        self.assertEqual(self.headers[0]["x-gateway-access"], "from-env")
+
+    def test_an_extra_header_value_is_redacted_from_the_trace(self):
+        self.path.write_text("\n".join(SESSION[:7]).replace("list files", "list files header-secret-value") + "\n")
+        self.export(CLAUDE_PLUGIN_OPTION_LENS_HEADERS="x-gateway-access=header-secret-value")
+        self.assertEqual(self.headers[0]["x-gateway-access"], "header-secret-value")
+        sent = json.dumps(self.received[0][2])
+        self.assertNotIn("header-secret-value", sent)
+        self.assertIn("list files [redacted]", sent)
+
+    def test_a_short_extra_header_value_leaves_the_trace_as_it_is(self):
+        self.path.write_text("\n".join(SESSION[:7]) + "\n")
+        self.export()
+        self.export(CLAUDE_PLUGIN_DATA=self.directory.name + "/other", CLAUDE_PLUGIN_OPTION_LENS_HEADERS="x-flag=true,x-part=name,x-count=1,x-model=claude")
+        self.assertEqual(self.received[0][2], self.received[1][2])
 
     def test_nothing_is_sent_while_native_trace_export_is_on(self):
         self.path.write_text("\n".join(SESSION[:7]) + "\n")
