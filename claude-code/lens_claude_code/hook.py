@@ -4,10 +4,12 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -16,6 +18,9 @@ from .trace import envelope, stable_id, turn_spans
 from .transcript import Turn, read_lines, turns
 
 BATCH_LIMIT = 512 * 1024
+HEADER_NAME = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+")
+REDACT_FROM = 8
+RESERVED_HEADERS = {"authorization", "content-type", "content-length", "host", "user-agent"}
 SETTLE_SECONDS = float(os.environ.get("LENS_SETTLE_SECONDS", "8"))
 
 
@@ -25,7 +30,19 @@ def settings() -> dict | None:
     key = env.get("CLAUDE_PLUGIN_OPTION_LENS_KEY") or env.get("LENS_TRACING_KEY")
     if not url or not key or native_export_is_on():
         return None
-    return {"url": url.rstrip("/").removesuffix("/v1/traces"), "key": key}
+    headers = extra_headers(env.get("CLAUDE_PLUGIN_OPTION_LENS_HEADERS") or env.get("LENS_HEADERS") or "")
+    return {"url": url.rstrip("/").removesuffix("/v1/traces"), "key": key, "headers": headers}
+
+
+def extra_headers(text: str) -> dict[str, str]:
+    """Parses `name=value,name2=value2`, the format of OTEL_EXPORTER_OTLP_HEADERS, with values percent-decoded."""
+    found = {}
+    for pair in text.split(","):
+        name, separator, value = pair.partition("=")
+        name, value = name.strip(), urllib.parse.unquote(value.strip())
+        if separator and HEADER_NAME.fullmatch(name) and name.lower() not in RESERVED_HEADERS and value.isprintable():
+            found[name] = value
+    return found
 
 
 def native_export_is_on() -> bool:
@@ -53,11 +70,25 @@ def batches(spans: list[dict]) -> list[list[dict]]:
     return [batch for batch in result if batch]
 
 
+def redacted(value, secrets: list[str]):
+    """Replaces the secrets inside string values only, so the JSON structure is never touched."""
+    if isinstance(value, str):
+        for secret in secrets:
+            value = value.replace(secret, "[redacted]")
+        return value
+    if isinstance(value, list):
+        return [redacted(item, secrets) for item in value]
+    if isinstance(value, dict):
+        return {name: redacted(item, secrets) for name, item in value.items()}
+    return value
+
+
 def send(config: dict, spans: list[dict]) -> str | None:
     for batch in batches(spans):
-        body = json.dumps(envelope(batch), ensure_ascii=False).replace(config["key"], "[redacted]").encode()
+        secrets = [config["key"], *(value for value in config["headers"].values() if len(value) >= REDACT_FROM)]
+        body = json.dumps(redacted(envelope(batch), secrets), ensure_ascii=False).encode()
         request = urllib.request.Request(config["url"] + "/v1/traces", data=body, method="POST", headers={
-            "Content-Type": "application/json", "Authorization": "Bearer " + config["key"],
+            **config["headers"], "Content-Type": "application/json", "Authorization": "Bearer " + config["key"],
             "User-Agent": "litellm-lens-claude-code/" + __version__})
         try:
             with urllib.request.urlopen(request, timeout=30) as response:

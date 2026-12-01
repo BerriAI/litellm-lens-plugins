@@ -11,6 +11,10 @@ claude plugin install litellm-lens@berriai-lens
 
 Claude Code asks for two values on install: the LiteLLM gateway URL and a LiteLLM key. The gateway records the key, user and team on the trace and forwards it to Lens; a standalone Lens takes its own URL and a Lens tracing key instead. The key is kept in Claude Code's secure storage. The environment variables `LENS_URL` and `LENS_TRACING_KEY` work as well when the plugin options are empty. Python 3.10 or later must be on the path; the plugin uses the standard library only.
 
+### Extra request headers
+
+When the gateway sits behind a proxy or firewall that requires its own header, set the optional third value, extra request headers, to `name=value` pairs separated by commas, for example `x-gateway-access=secret,x-team=platform`. It is the format of `OTEL_EXPORTER_OTLP_HEADERS`: a value is percent-decoded, so write a comma inside a value as `%2C`. The headers are added to each trace request and kept in Claude Code's secure storage, and a value of 8 characters or more is redacted from the trace like the key. `Authorization`, `Content-Type`, `Content-Length`, `Host` and `User-Agent` are set by the plugin and cannot be replaced. The environment variable `LENS_HEADERS` works as well when the option is empty. Headers set for Claude Code's own requests, `ANTHROPIC_CUSTOM_HEADERS` and `OTEL_EXPORTER_OTLP_HEADERS`, do not reach the plugin.
+
 ## What is sent
 
 One session is one trace. Each prompt is an agent step, each model call under it is its own step carrying the model, the provider message id, the request id and token counts including cache tokens, and each tool call is a step with its arguments and result, including failed tools. Subagent turns nest under the turn that started them. Lens matches each model call to the gateway's spend record by the provider message id, so cost and the LiteLLM key, user and team come from the gateway when Claude Code is routed through it.

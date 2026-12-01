@@ -1,6 +1,6 @@
 {
   "name": "litellm-lens",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Send Claude Code sessions to LiteLLM Lens: prompts, replies, model calls and tools.",
   "author": {"name": "BerriAI"},
   "license": "MIT",
@@ -16,6 +16,13 @@
       "title": "LiteLLM key",
       "description": "LiteLLM key sent with each trace, so the gateway records its user and team. For a standalone Lens, a Lens tracing key",
       "required": true,
+      "sensitive": true
+    },
+    "lens_headers": {
+      "type": "string",
+      "title": "Extra request headers",
+      "description": "Optional. Headers added to each trace request, as name=value pairs separated by commas, for a gateway behind a proxy or firewall that requires its own header",
+      "required": false,
       "sensitive": true
     }
   }
