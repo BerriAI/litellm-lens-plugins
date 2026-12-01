@@ -243,6 +243,87 @@ test("a subagent's turn joins its parent's trace under the tool call that starte
   assert.equal(values["opencode.subagent.session.id"], child)
 })
 
+test("long prompts and replies remain valid JSON within the limit", async () => {
+  const limit = 200_000
+  const prompt = "prompt: " + '"'.repeat(210_000)
+  const reply = "reply: " + "\\".repeat(210_000)
+  const [root, step] = await spans((recorder) => {
+    recorder.event(event("session.inbox.enqueued", { inboxID: "in_1", item: { type: "user", payload: { text: prompt } } }))
+    recorder.event(event("session.execution.started"))
+    recorder.event(event("session.inbox.delivered", { inboxID: "in_1" }))
+    recorder.context({ sessionID, system: [], messages: [{ role: "user", content: [{ type: "text", text: prompt }] }] })
+    recorder.event(event("session.step.started", { assistantMessageID: "a1", model }))
+    recorder.event(event("session.text.ended", { assistantMessageID: "a1", text: reply }))
+    recorder.event(event("session.step.ended", { assistantMessageID: "a1" }))
+    recorder.event(event("session.execution.succeeded"))
+  }, limit)
+
+  for (const span of [root, step]) {
+    for (const [direction, role, prefix] of [["input", "user", "prompt: "], ["output", "assistant", "reply: "]]) {
+      const encoded = span.values[`gen_ai.${direction}.messages`]
+      const [{ role: actualRole, parts: [{ type, content }] }] = JSON.parse(encoded)
+      assert.equal(actualRole, role)
+      assert.equal(type, "text")
+      assert.ok(encoded.length <= limit)
+      assert.ok(content.startsWith(prefix))
+      assert.match(content, /\[truncated/)
+    }
+  }
+})
+
+test("truncating message content does not split an emoji surrogate pair", async () => {
+  const limit = 133
+  const prompt = "😀".repeat(30) + "😀" + '"'.repeat(11)
+  const [root] = await spans((recorder) => {
+    recorder.event(event("session.inbox.enqueued", { inboxID: "in_1", item: { type: "user", payload: { text: prompt } } }))
+    recorder.event(event("session.inbox.delivered", { inboxID: "in_1" }))
+    recorder.event(event("session.execution.succeeded"))
+  }, limit)
+  const encoded = root.values["gen_ai.input.messages"]
+  assert.ok(encoded.length <= limit)
+  assert.equal(JSON.parse(encoded)[0].parts[0].content, "😀".repeat(30) + "[truncated]")
+})
+
+test("truncated tool arguments retain their nested JSON shape", async () => {
+  const limit = 200
+  const when = new Date("2026-01-01T00:00:00.000Z")
+  const [, step] = await spans((recorder) => {
+    recorder.event(event("session.step.started", { assistantMessageID: "a1", model }))
+    recorder.event(event("session.tool.input.started", { id: "tool_1", name: "read" }))
+    recorder.event(event("session.tool.called", {
+      assistantMessageID: "a1", id: "tool_1",
+      input: { when, nested: [{ label: "x".repeat(200), count: 1 }] },
+    }))
+    recorder.event(event("session.step.ended", { assistantMessageID: "a1" }))
+    recorder.event(event("session.execution.succeeded"))
+  }, limit)
+  const encoded = step.values["gen_ai.output.messages"]
+  assert.ok(encoded.length <= limit)
+  const [{ parts: [{ arguments: args }] }] = JSON.parse(encoded)
+  assert.equal(args.when, when.toISOString())
+  assert.equal(args.nested[0].count, 1)
+  assert.match(args.nested[0].label, /^x+\[truncated\]$/)
+})
+
+test("oversized message structure falls back to the marker, empty array or no attribute", async () => {
+  const manyParts = (recorder) => {
+    recorder.event(event("session.step.started", { assistantMessageID: "a1", model }))
+    for (let i = 0; i < 10; i++) {
+      recorder.event(event("session.text.ended", { assistantMessageID: "a1", text: "short" }))
+    }
+    recorder.event(event("session.step.ended", { assistantMessageID: "a1" }))
+    recorder.event(event("session.execution.succeeded"))
+  }
+  const [marker] = await spans(manyParts, 100)
+  const [empty] = await spans(manyParts, 2)
+  const [omitted] = await spans(manyParts, 1)
+  assert.deepEqual(JSON.parse(marker.values["gen_ai.output.messages"]), [
+    { role: "assistant", parts: [{ type: "text", content: "[truncated]" }] },
+  ])
+  assert.equal(empty.values["gen_ai.output.messages"], "[]")
+  assert.equal(omitted.values["gen_ai.output.messages"], undefined)
+})
+
 test("content longer than the limit is cut and says how much was dropped", async () => {
   const [, , , tool] = await spans((recorder) => {
     toolTurn(recorder)

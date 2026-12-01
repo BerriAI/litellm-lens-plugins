@@ -41,8 +41,58 @@ function part(item) {
   }
 }
 
-const messages = (list, limit) =>
-  clip(JSON.stringify(list.map((message) => ({ role: message.role, parts: [].concat(message.content ?? []).map(part) }))), limit)
+const truncationMarker = "[truncated]"
+
+function clipStrings(item, limit) {
+  if (typeof item === "string") {
+    if (item.length <= limit + truncationMarker.length) return item
+    const before = item.charCodeAt(limit - 1)
+    const after = item.charCodeAt(limit)
+    const splitsPair = before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff
+    return item.slice(0, splitsPair ? limit - 1 : limit) + truncationMarker
+  }
+  if (Array.isArray(item)) return item.map((entry) => clipStrings(entry, limit))
+  if (item && typeof item === "object") {
+    return Object.fromEntries(Object.entries(item).map(([key, entry]) => [key, clipStrings(entry, limit)]))
+  }
+  return item
+}
+
+function messages(list, limit) {
+  if (limit < 2) return undefined
+  const encoded = JSON.stringify(list.map((message) => ({ role: message.role, parts: [].concat(message.content ?? []).map(part) })))
+  if (encoded.length <= limit) return encoded
+
+  const structured = JSON.parse(encoded)
+  const serialize = (length) => JSON.stringify(structured.map(({ role, parts }) => ({
+    role,
+    parts: parts.map((item) => Object.fromEntries(Object.entries(item).map(([key, entry]) => [
+      key,
+      key === "content" || key === "arguments" || key === "response" ? clipStrings(entry, length) : entry,
+    ]))),
+  })))
+
+  let best = serialize(0)
+  if (best.length > limit) {
+    const marker = JSON.stringify([{ role: structured[0].role, parts: [{ type: "text", content: truncationMarker }] }])
+    return marker.length <= limit ? marker : "[]"
+  }
+
+  // Measure the serialized JSON so escaped strings count toward the limit.
+  let low = 1
+  let high = Math.floor(limit)
+  while (low <= high) {
+    const length = Math.floor((low + high) / 2)
+    const candidate = serialize(length)
+    if (candidate.length <= limit) {
+      best = candidate
+      low = length + 1
+    } else {
+      high = length - 1
+    }
+  }
+  return best
+}
 
 const failure = (error) => (error ? { code: 2, message: String(error.message ?? display(error)).slice(0, 1000) } : undefined)
 
