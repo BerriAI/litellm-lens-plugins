@@ -131,6 +131,12 @@ class Transcript(unittest.TestCase):
         self.assertEqual(row["count"], 1)
         self.assertIn("truncated", row["value"])
 
+    def test_oversized_message_structure_falls_back_to_a_valid_message(self):
+        encoded = messages([{"role": "assistant", "content": [{"type": "text", "text": ""}] * 4096}])
+        self.assertLessEqual(len(encoded.encode()), 128 * 1024)
+        self.assertEqual(json.loads(encoded), [{"role": "assistant", "parts": [
+            {"type": "text", "content": "[... truncated ...]"}]}])
+
     def synthetic_turn(self, content, **fields):
         record = line("assistant", 7, uuid="a7", message={
             "id": "synthetic-1", "model": "<synthetic>", "content": content, "stop_reason": "stop_sequence"},
