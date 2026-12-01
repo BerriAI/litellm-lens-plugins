@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from lens_claude_code.trace import trace_id, turn_spans  # noqa: E402
+from lens_claude_code.trace import messages, trace_id, turn_spans  # noqa: E402
 from lens_claude_code.transcript import read_lines, turns  # noqa: E402
 
 
@@ -82,6 +82,60 @@ class Transcript(unittest.TestCase):
             {"type": "tool_call_response", "id": "toolu_1", "response": "a.txt"}]}])
         self.assertEqual(attributes(spans[3])["gen_ai.tool.call.result"], "a.txt")
         self.assertIn("One file.", attributes(spans[0])["gen_ai.output.messages"])
+
+    def test_large_prompt_and_reply_stay_valid_on_both_spans(self):
+        large = 'start' + 'é"\\\n' * (30 * 1024) + 'end'
+        records = [
+            line("user", 0, uuid="u1", message={"role": "user", "content": large}),
+            assistant(1, "msg_1", [{"type": "text", "text": large}], "end_turn"),
+        ]
+        self.path.write_text("\n".join(records) + "\n")
+        turn = turns(read_lines(str(self.path)))[0]
+        for span in turn_spans("s1", turn):
+            for direction in ("input", "output"):
+                with self.subTest(span=span["name"], direction=direction):
+                    encoded = attributes(span)[f"gen_ai.{direction}.messages"]
+                    content = json.loads(encoded)[0]["parts"][0]["content"]
+                    self.assertLessEqual(len(encoded.encode()), 128 * 1024)
+                    self.assertIn("truncated", content)
+                    self.assertTrue(content.startswith("start"))
+                    self.assertTrue(content.endswith("end"))
+
+    def test_large_mixed_message_keeps_part_types_and_tool_id(self):
+        text = "x" * (70 * 1024)
+        encoded = messages([{"role": "assistant", "content": [
+            {"type": "text", "text": text},
+            {"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {"path": "a.txt"}},
+            {"type": "text", "text": text},
+        ]}])
+        parts = json.loads(encoded)[0]["parts"]
+        self.assertLessEqual(len(encoded.encode()), 128 * 1024)
+        self.assertEqual([part["type"] for part in parts], ["text", "tool_call", "text"])
+        self.assertEqual(parts[1], {"type": "tool_call", "id": "toolu_1", "name": "Read",
+                                    "arguments": {"path": "a.txt"}})
+        for part in (parts[0], parts[2]):
+            self.assertIn("truncated", part["content"])
+
+    def test_large_structured_tool_response_keeps_its_shape_and_id(self):
+        response = {"rows": [{"value": "é" * (75 * 1024), "count": 1}]}
+        encoded = messages([{"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_1", "content": response},
+        ]}])
+        message, = json.loads(encoded)
+        part, = message["parts"]
+        self.assertLessEqual(len(encoded.encode()), 128 * 1024)
+        self.assertEqual(message["role"], "tool")
+        self.assertEqual(part["type"], "tool_call_response")
+        self.assertEqual(part["id"], "toolu_1")
+        row, = part["response"]["rows"]
+        self.assertEqual(row["count"], 1)
+        self.assertIn("truncated", row["value"])
+
+    def test_oversized_message_structure_falls_back_to_a_valid_message(self):
+        encoded = messages([{"role": "assistant", "content": [{"type": "text", "text": ""}] * 4096}])
+        self.assertLessEqual(len(encoded.encode()), 128 * 1024)
+        self.assertEqual(json.loads(encoded), [{"role": "assistant", "parts": [
+            {"type": "text", "content": "[... truncated ...]"}]}])
 
     def synthetic_turn(self, content, **fields):
         record = line("assistant", 7, uuid="a7", message={

@@ -10,6 +10,7 @@ from .transcript import ModelCall, Tool, Turn, text_of
 AGENT = "claude-code"
 SCOPE = "berriai.lens.claude-code"
 FIELD_LIMIT = 128 * 1024
+TRUNCATION_MARKER = "[... truncated ...]"
 
 
 def stable_id(*parts: str, size: int = 16) -> str:
@@ -56,6 +57,55 @@ def plain(content: object) -> object:
     return "\n".join(texts) if all(isinstance(text, str) for text in texts) else texts
 
 
+def truncate_text(value: object, limit: int) -> object:
+    """Keep the shape of structured payloads while shortening their string values."""
+    if isinstance(value, dict):
+        return {key: truncate_text(item, limit) for key, item in value.items()}
+    if isinstance(value, list):
+        return [truncate_text(item, limit) for item in value]
+    if isinstance(value, str) and len(value) > limit + len(TRUNCATION_MARKER):
+        head = (limit + 1) // 2
+        tail = limit // 2
+        return value[:head] + TRUNCATION_MARKER + value[len(value) - tail:]
+    return value
+
+
+def encode_messages(result: list[dict]) -> str:
+    encoded = json.dumps(result, ensure_ascii=False)
+    if len(encoded.encode()) <= FIELD_LIMIT:
+        return encoded
+
+    def serialize(limit: int) -> str:
+        trimmed = [
+            {"role": message["role"], "parts": [
+                {key: truncate_text(value, limit) if key in ("content", "arguments", "response") else value
+                 for key, value in part.items()}
+                for part in message["parts"]
+            ]}
+            for message in result
+        ]
+        return json.dumps(trimmed, ensure_ascii=False)
+
+    best = serialize(0)
+    if len(best.encode()) > FIELD_LIMIT:
+        # The message structure can exceed the budget even without any excerpts.
+        return json.dumps([{"role": result[0]["role"], "parts": [
+            {"type": "text", "content": TRUNCATION_MARKER}
+        ]}])
+
+    # Measure the complete JSON because UTF-8 and escaping affect the byte count.
+    low, high = 1, FIELD_LIMIT
+    while low <= high:
+        limit = (low + high) // 2
+        candidate = serialize(limit)
+        if len(candidate.encode()) <= FIELD_LIMIT:
+            best = candidate
+            low = limit + 1
+        else:
+            high = limit - 1
+    return best
+
+
 def messages(items: list[dict]) -> str:
     """Messages as GenAI parts; a tool result is a tool message, not something the user typed."""
     result = []
@@ -67,7 +117,7 @@ def messages(items: list[dict]) -> str:
                 result[-1]["parts"].append(part)
             else:
                 result.append({"role": role, "parts": [part]})
-    return encode(result)
+    return encode_messages(result)
 
 
 def encode(value: object) -> str:
