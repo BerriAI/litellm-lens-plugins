@@ -45,7 +45,11 @@ const truncationMarker = "[truncated]"
 
 function clipStrings(item, limit) {
   if (typeof item === "string") {
-    return item.length > limit + truncationMarker.length ? item.slice(0, limit) + truncationMarker : item
+    if (item.length <= limit + truncationMarker.length) return item
+    const before = item.charCodeAt(limit - 1)
+    const after = item.charCodeAt(limit)
+    const splitsPair = before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff
+    return item.slice(0, splitsPair ? limit - 1 : limit) + truncationMarker
   }
   if (Array.isArray(item)) return item.map((entry) => clipStrings(entry, limit))
   if (item && typeof item === "object") {
@@ -55,10 +59,11 @@ function clipStrings(item, limit) {
 }
 
 function messages(list, limit) {
-  const structured = list.map((message) => ({ role: message.role, parts: [].concat(message.content ?? []).map(part) }))
-  const encoded = JSON.stringify(structured)
-  if (encoded.length <= limit || !structured.length) return encoded
+  if (limit < 2) return undefined
+  const encoded = JSON.stringify(list.map((message) => ({ role: message.role, parts: [].concat(message.content ?? []).map(part) })))
+  if (encoded.length <= limit) return encoded
 
+  const structured = JSON.parse(encoded)
   const serialize = (length) => JSON.stringify(structured.map(({ role, parts }) => ({
     role,
     parts: parts.map((item) => Object.fromEntries(Object.entries(item).map(([key, entry]) => [
