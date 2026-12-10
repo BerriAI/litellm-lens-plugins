@@ -1,0 +1,57 @@
+{
+  "UserPromptSubmit": [
+    {
+      "hooks": [
+        {
+          "type": "command",
+          "command": "bash \"${DEVIN_PLUGIN_ROOT}/scripts/run.sh\" UserPromptSubmit",
+          "timeout": 10
+        }
+      ]
+    }
+  ],
+  "PreToolUse": [
+    {
+      "hooks": [
+        {
+          "type": "command",
+          "command": "bash \"${DEVIN_PLUGIN_ROOT}/scripts/run.sh\" PreToolUse",
+          "timeout": 10
+        }
+      ]
+    }
+  ],
+  "PostToolUse": [
+    {
+      "hooks": [
+        {
+          "type": "command",
+          "command": "bash \"${DEVIN_PLUGIN_ROOT}/scripts/run.sh\" PostToolUse",
+          "timeout": 10
+        }
+      ]
+    }
+  ],
+  "Stop": [
+    {
+      "hooks": [
+        {
+          "type": "command",
+          "command": "bash \"${DEVIN_PLUGIN_ROOT}/scripts/run.sh\" Stop",
+          "timeout": 10
+        }
+      ]
+    }
+  ],
+  "SessionEnd": [
+    {
+      "hooks": [
+        {
+          "type": "command",
+          "command": "bash \"${DEVIN_PLUGIN_ROOT}/scripts/run.sh\" SessionEnd",
+          "timeout": 10
+        }
+      ]
+    }
+  ]
+}
