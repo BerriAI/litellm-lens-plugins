@@ -1,0 +1,5 @@
+{
+  "name": "litellm-lens",
+  "version": "0.1.0",
+  "description": "Send Devin sessions to LiteLLM Lens: prompts, replies and tool calls."
+}

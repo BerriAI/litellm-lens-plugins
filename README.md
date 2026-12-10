@@ -7,6 +7,7 @@ Lens plugins for coding agents. Each plugin sends an agent's chats to [LiteLLM L
 | Codex | [`codex/`](codex/README.md) | Public preview |
 | Claude Code | [`claude-code/`](claude-code/README.md) | Public preview |
 | OpenCode | [`opencode/`](opencode/README.md) | Public preview, OpenCode 2.3.2 or later |
+| Devin | [`devin/`](devin/README.md) | Preview |
 
 Each agent has its own folder with its own README, tests and version. The repository root holds only the marketplace manifests the agents read (`.agents/plugins/marketplace.json` for Codex, `.claude-plugin/marketplace.json` for Claude Code), the root `package.json` OpenCode installs from, the license and this page.
 
@@ -50,3 +51,7 @@ The plugin stays off until both variables are set, because it uploads what the a
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## Devin
+
+Add the plugin to your Devin plugins manifest as a `git-subdir` source with `url` `https://github.com/BerriAI/litellm-lens-plugins.git` and `path` `devin`, or run `devin plugins install BerriAI/litellm-lens-plugins#devin` for the CLI. Then save `LENS_URL` and `LENS_TRACING_KEY` as Devin secrets. See [`devin/README.md`](devin/README.md) for what is recorded and the limits
