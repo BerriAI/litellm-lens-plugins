@@ -78,13 +78,26 @@ def sent(db, turn: dict, trace_id: str) -> None:
     db.execute("DELETE FROM events WHERE session=? AND turn=?", (turn["session"], turn["turn"]))
 
 
-def reconcile(settings: dict, payload: dict) -> bool:
+def reconcile(settings: dict, payload: dict) -> bool | None:
+    """Return whether Lens confirms every span in the batch.
+
+    ``None`` means the destination has no receipt route (for example a LiteLLM
+    gateway, which forwards traces to Lens but answers HTTP 405 here), so the
+    batch cannot be confirmed by reading a receipt.
+    """
     spans = payload["resourceSpans"][0]["scopeSpans"][0]["spans"]
     for offset in range(0, len(spans), 1000):
-        result = request(settings, "/v1/traces/receipt", {
-            "trace_id": spans[0]["traceId"],
-            "span_ids": [span["spanId"] for span in spans[offset:offset + 1000]],
-        })
+        try:
+            result = request(settings, "/v1/traces/receipt", {
+                "trace_id": spans[0]["traceId"],
+                "span_ids": [span["spanId"] for span in spans[offset:offset + 1000]],
+            })
+        except urllib.error.HTTPError as exc:
+            code = exc.code
+            exc.close()
+            if code == 405:
+                return None
+            raise
         if not isinstance(result, dict) or result.get("received") is not True:
             return False
     return bool(spans)
@@ -162,6 +175,15 @@ def deliver_turn(turn: dict, settings: dict, now: float) -> None:
                 confirmed = reconcile(settings, payload)
             except (OSError, ValueError):
                 confirmed = False
+            if confirmed is None:
+                # Without a receipt route nothing can ever confirm this batch, so keep
+                # polling would strand the turn forever. Hold it for the user instead;
+                # nothing is resent until they explicitly retry.
+                batch_state(turn, batch, "blocked",
+                    "This saved batch was interrupted and the gateway has no Lens receipt route (HTTP 405), "
+                    "so Lens cannot confirm it. Nothing was sent twice. Check Lens, then retry to send it again.",
+                    now + 30)
+                return
             if not confirmed:
                 batch_state(turn, batch, "uncertain",
                     "Delivery is not confirmed. The saved batch is being checked in Lens; it has not been sent twice.",

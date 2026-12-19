@@ -269,6 +269,25 @@ class BatchTests(Case):
         self.assertEqual(self.turn()['status'], 'uncertain')
         self.assertTrue(all(c.args[1] == "/v1/traces/receipt" for c in request.call_args_list))
 
+    def test_uncertain_batch_behind_receiptless_gateway_is_held_not_polled(self):
+        self.record()
+        with patch.object(delivery, 'request', side_effect=TimeoutError()):
+            delivery.flush(200)
+        no_receipt = urllib.error.HTTPError("https://gateway.example", 405, "Method Not Allowed", {}, io.BytesIO())
+        with patch.object(delivery, 'request', side_effect=no_receipt):
+            delivery.flush(240)
+        self.assertEqual(self.turn()['status'], 'blocked')
+        self.assertIn('405', self.turn()['error'])
+        # A held turn is not polled again until the user asks for a retry.
+        with patch.object(delivery, 'request', return_value={}) as request:
+            delivery.flush(300)
+        self.assertEqual(request.call_count, 0)
+        delivery.retry_blocked()
+        with patch.object(delivery, 'request', return_value={}) as request:
+            delivery.flush(400)
+        self.assertEqual(self.turn()['status'], 'sent')
+        self.assertEqual(request.call_args_list[0].args[1], "/v1/traces")
+
 class HttpRecoveryTests(Case):
     """Exercise real HTTP, including a disconnected response after ingestion."""
     large_turn = BatchTests.large_turn
@@ -386,6 +405,11 @@ class ReceiptTests(Case):
         for response in ({"received": "true"}, {"received": 1}, {"received": False}, {}, []):
             with self.subTest(response=response), patch.object(delivery, "request", return_value=response):
                 self.assertFalse(delivery.reconcile(state.config(), self.payload()))
+
+    def test_missing_receipt_route_is_not_a_confirmation_result(self):
+        no_receipt = urllib.error.HTTPError("https://gateway.example", 405, "Method Not Allowed", {}, io.BytesIO())
+        with patch.object(delivery, "request", side_effect=no_receipt):
+            self.assertIsNone(delivery.reconcile(state.config(), self.payload()))
 
     def test_key_propagation_retries_before_accepting_a_batch(self):
         self.record()
